@@ -1,0 +1,83 @@
+library(deSolve)
+library(MASS)
+
+# 1. THE MODEL FUNCTION
+mm_correlated_model <- function(t, state, params) {
+  with(as.list(c(state, params)), {
+    N <- state[1:n_sp]
+    R <- state[(n_sp + 1):(n_sp + n_res)]
+    
+    # 365-day Cyclic Supply
+    S_t <- S_res * (1 + amp * sin((2 * pi / 365) * t + phase))
+    
+    # Uptake using Correlated V_mat and K_mat
+    uptake_matrix <- (V_mat * R) / (K_mat + R)
+    
+    # Species & Resource Dynamics
+    growth_per_species <- colSums(uptake_matrix * C_mat)
+    dN <- N * (growth_per_species - m_rates)
+    
+    N_mat <- matrix(N, nrow = n_res, ncol = n_sp, byrow = TRUE)
+    consumption <- rowSums(N_mat * uptake_matrix * C_mat)
+    dR <- rho * (S_t - R) - consumption
+    
+    return(list(c(dN, dR)))
+  })
+}
+
+# 2. PARAMETERS & CORRELATED TRAIT GENERATION
+n_sp <- 100; n_res <- 100
+rho  <- 0.1
+target_N <- runif(1,3,n=n_sp)   # Target biomasses
+target_R <- runif(1,3,n=n_res) # Target resource levels
+
+# --- CORRELATION SETUP ---
+# Correlation (r) between log(Vmax) and log(K)
+# Positive r (e.g., 0.8) = Gleaner/Opportunist trade-off
+r <- 0.8 
+mu_log <- c(0.5, 1.0)      # Mean of log(Vmax) and log(K)
+sd_log <- c(0.2, 0.3)      # Std Dev of log(Vmax) and log(K)
+cov_mat <- matrix(c(sd_log[1]^2, r*prod(sd_log), r*prod(sd_log), sd_log[2]^2), 2, 2)
+
+# Sample traits for every Species-Resource combination
+raw_samples <- mvrnorm(n_sp * n_res, mu = mu_log, Sigma = cov_mat)
+
+
+V_mat <- matrix(exp(raw_samples[,1]), n_res, n_sp)
+K_mat <- matrix(exp(raw_samples[,2]), n_res, n_sp)
+
+# Niche Matrix: Species i prefers Resource i
+C_mat <- matrix(runif(n_res * n_sp, 0.05, 0.1), n_res, n_sp)
+diag(C_mat) <- 0.5
+
+# --- THE GUARANTEE MATH ---
+uptake_at_target <- (V_mat * target_R) / (K_mat + target_R)
+m_rates <- colSums(uptake_at_target * C_mat)
+
+N_target_mat <- matrix(target_N, n_res, n_sp, byrow = TRUE)
+total_cons_at_target <- rowSums(N_target_mat * uptake_at_target * C_mat)
+S_res_needed <- target_R + (total_cons_at_target / rho)
+
+params <- list(
+  n_sp = n_sp, 
+  n_res = n_res, 
+  V_mat = V_mat, 
+  K_mat = K_mat, 
+  C_mat = C_mat, 
+  m_rates = m_rates, 
+  rho = rho, 
+  S_res = S_res_needed,
+  amp = runif(n_res, 0.2, 0.5), 
+  phase = runif(n_res, 0, 2*pi)
+)
+
+# 3. RUN & PLOT
+out <- as.data.frame(ode(y = c(target_N, target_R), times = seq(0, 1095, 1), 
+                         func = mm_correlated_model, parms = params))
+
+par(mfrow=c(2,1), mar=c(4,4,2,1))
+matplot(out$time, out[, 2:(n_sp+1)], type="l", lwd=2, main="Coexistence: Correlated Traits", ylab="N")
+matplot(out$time, out[, (n_sp+1):ncol(out)], type="l", lty=2, main="Resource Cycles", ylab="R")
+
+
+

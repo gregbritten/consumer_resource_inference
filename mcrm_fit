@@ -1,0 +1,58 @@
+library(rstan)
+options(mc.cores = parallel::detectCores())
+
+# 1. GENERATE SYNTHETIC "OBSERVED" DATA
+# Use the 'out' dataframe from your previous simulation
+observation_times <- seq(10, 500, by = 10) # Sample every 10 days
+raw_obs <- out[out$time %in% observation_times, 2:(n_sp + n_res + 1)]
+
+# Define noise level (Standard Deviation in log-space)
+# 0.1 represents roughly 10% error
+sigma_true <- 0.1 
+
+# Apply log-normal noise: observed = true * exp(normal(0, sigma))
+y_obs_noisy <- exp(log(as.matrix(raw_obs)) + rnorm(prod(dim(raw_obs)), 0, sigma_true))
+
+# 2. FORMAT DATA FOR STAN
+stan_data <- list(
+  T = nrow(y_obs_noisy),
+  n_sp = n_sp,
+  n_res = n_res,
+  t0 = 0,
+  # Initial state (assuming we measure t=0 perfectly or use simulation start)
+  y0 = as.numeric(out[1, 2:(n_sp + n_res + 1)]), 
+  ts = observation_times,
+  y_obs = y_obs_noisy,
+  
+  # Known constants from your simulation parameters
+  C = C_mat,
+  m = m_rates,
+  S_res = S_res_needed,
+  rho = rho,
+  amp = params$amp,
+  phase = params$phase
+)
+
+# 3. RUN THE STAN MODEL
+# Note: Ensure your .stan file is in the working directory
+mod <- stan_model("mcrm.stan")
+
+mcmc <- sampling(
+  mod,
+  data = stan_data,
+  iter = 2000,
+  chains = 4,
+  cores = 4,
+  control = list(adapt_delta = 0.95) # Helps with ODE convergence
+)
+
+# 4. EVALUATE RECOVERY
+# Compare estimated V_flat and K_flat to the true V_mat and K_mat
+summary_fit <- summary(fit, pars = c("V_flat", "K_flat", "sigma"))$summary
+print(summary_fit)
+
+# Quick plot to check if the true V_mat values fall within the 95% Credible Interval
+true_V_values <- as.vector(V_mat)
+plot(true_V_values, summary_fit[1:(n_sp*n_res), "mean"], 
+     xlab="True Vmax", ylab="Estimated Vmax", main="Parameter Recovery Check")
+abline(0, 1, col="red", lty=2)
